@@ -1370,46 +1370,106 @@ introAudio.addEventListener('ended',function(){
 normalizeAudio(introAudio);
 updateSoundUI();
 
-/* ---------- soft click sound on taps/clicks (WebAudio, no file) ----------
-   Short, quiet, professional. Respects the Sound On/Off toggle: sound off
-   means no clicks either. Runs on its own AudioContext, so it never
-   interrupts or restarts the intro voice. */
+/* ---------- click sound on taps/clicks (WebAudio, no file) ----------
+   Clearly audible on a phone speaker: a short filtered noise burst plus
+   a soft sine blip, ~90ms with a quick decay. (The old version was a
+   lone sine peaking at gain 0.055 — inaudible on a real phone.)
+   Respects the Sound On/Off toggle: sound off means no clicks either.
+   Runs on its own AudioContext, so it never interrupts the intro voice.
+
+   Android Chrome rules handled here:
+   - The AudioContext is created INSIDE the tap handler, never before a
+     user gesture, and resume() is awaited before the sound is scheduled
+     (a context created/resumed outside a gesture stays 'suspended' and
+     silently swallows everything scheduled on it).
+   - We listen to pointerdown AND touchend AND click, because pointerdown
+     alone does not always count as the activation gesture that unlocks
+     audio on Android; the later events retry the unlock. A time+position
+     dedupe makes one tap play exactly once. */
 var clickCtx=null;
+var clickNoiseBuf=null;
+var lastClickAt=0,lastClickX=-9999,lastClickY=-9999;
+window.__clickSoundCount=0;
+function scheduleClick(){
+  var ctx=clickCtx,t=ctx.currentTime;
+  /* master: loud enough for a phone speaker, kept below clipping */
+  var master=ctx.createGain();
+  master.gain.value=0.9;
+  master.connect(ctx.destination);
+  /* 1) filtered noise burst — the "tick" body of the click */
+  if(!clickNoiseBuf){
+    var len=Math.floor(ctx.sampleRate*0.09);
+    clickNoiseBuf=ctx.createBuffer(1,len,ctx.sampleRate);
+    var data=clickNoiseBuf.getChannelData(0);
+    for(var i=0;i<len;i++)data[i]=(Math.random()*2-1)*(1-i/len);
+  }
+  var noise=ctx.createBufferSource();noise.buffer=clickNoiseBuf;
+  var bp=ctx.createBiquadFilter();bp.type='bandpass';
+  bp.frequency.value=2600;bp.Q.value=0.9;
+  var nGain=ctx.createGain();
+  nGain.gain.setValueAtTime(0.0001,t);
+  nGain.gain.exponentialRampToValueAtTime(0.65,t+0.006);
+  nGain.gain.exponentialRampToValueAtTime(0.0001,t+0.07);
+  noise.connect(bp);bp.connect(nGain);nGain.connect(master);
+  noise.start(t);noise.stop(t+0.09);
+  /* 2) sine blip — gives the click its clear, soft tone */
+  var osc=ctx.createOscillator(),oGain=ctx.createGain();
+  osc.type='sine';
+  osc.frequency.setValueAtTime(1500,t);
+  osc.frequency.exponentialRampToValueAtTime(900,t+0.06);
+  oGain.gain.setValueAtTime(0.0001,t);
+  oGain.gain.exponentialRampToValueAtTime(0.4,t+0.008);
+  oGain.gain.exponentialRampToValueAtTime(0.0001,t+0.09);
+  osc.connect(oGain);oGain.connect(master);
+  osc.start(t);osc.stop(t+0.1);
+  window.__clickSoundCount++;
+}
 function playClick(){
   var AC=window.AudioContext||window.webkitAudioContext;
   if(!AC)return;
   try{
     if(!clickCtx)clickCtx=new AC();
-    if(clickCtx.state==='suspended')clickCtx.resume();
-    var t=clickCtx.currentTime;
-    var osc=clickCtx.createOscillator(),gain=clickCtx.createGain();
-    osc.type='sine';
-    osc.frequency.setValueAtTime(1500,t);
-    osc.frequency.exponentialRampToValueAtTime(720,t+0.05);
-    gain.gain.setValueAtTime(0.0001,t);
-    gain.gain.exponentialRampToValueAtTime(0.055,t+0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001,t+0.07);
-    osc.connect(gain);gain.connect(clickCtx.destination);
-    osc.start(t);osc.stop(t+0.08);
+    if(clickCtx.state==='running'){
+      scheduleClick();
+    }else{
+      /* Suspended/interrupted: resume inside this gesture, then play.
+         If resume is refused, clear the dedupe stamp so the click /
+         touchend that follows this pointerdown can retry. */
+      var p=clickCtx.resume();
+      if(p&&p.then){
+        p.then(function(){
+          if(clickCtx.state==='running')scheduleClick();
+          else lastClickAt=0;
+        }).catch(function(){lastClickAt=0});
+      }else if(clickCtx.state==='running'){
+        scheduleClick();
+      }
+    }
   }catch(e){}
 }
-/* One soft click on ANY tap/click anywhere on the page — buttons, cards,
-   empty areas, everywhere. pointerdown covers mouse + touch in one event,
-   so a single tap can never double-play; touchstart is only a fallback
-   for browsers without Pointer Events. The Sound toggle itself is handled
-   in its own click handler (silent when turning off, one click when
-   turning back on). */
+/* One click on ANY tap/click anywhere on the page — buttons, cards,
+   empty areas, everywhere. pointerdown + touchend + click all fire for
+   a single tap, so dedupe by time and position: events within 350ms
+   and 64px of the last played click are the same tap. The Sound toggle
+   itself is handled in its own click handler (silent when turning off,
+   one click when turning back on). Nothing here calls preventDefault,
+   so links, buttons and the intro voice are never blocked. */
 function globalClickSound(e){
   if(!soundOn)return;
   if(e.target&&e.target.closest&&e.target.closest('#soundToggle'))return;
+  var x=(typeof e.clientX==='number')?e.clientX:0;
+  var y=(typeof e.clientY==='number')?e.clientY:0;
+  if(e.changedTouches&&e.changedTouches[0]){
+    x=e.changedTouches[0].clientX;y=e.changedTouches[0].clientY;
+  }
+  var now=(window.performance&&performance.now)?performance.now():Date.now();
+  if(now-lastClickAt<350&&Math.abs(x-lastClickX)<64&&Math.abs(y-lastClickY)<64)return;
+  lastClickAt=now;lastClickX=x;lastClickY=y;
   playClick();
 }
-if(window.PointerEvent){
-  document.addEventListener('pointerdown',globalClickSound,true);
-}else{
-  document.addEventListener('touchstart',globalClickSound,{capture:true,passive:true});
-  document.addEventListener('mousedown',globalClickSound,true);
-}
+document.addEventListener('pointerdown',globalClickSound,{capture:true,passive:true});
+document.addEventListener('touchend',globalClickSound,{capture:true,passive:true});
+document.addEventListener('click',globalClickSound,true);
 
 /* reveal */
 var io=new IntersectionObserver(function(es){es.forEach(function(en){if(en.isIntersecting){en.target.classList.add('in');io.unobserve(en.target)}})},{threshold:.08});
