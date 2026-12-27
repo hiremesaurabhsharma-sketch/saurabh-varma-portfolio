@@ -1370,106 +1370,184 @@ introAudio.addEventListener('ended',function(){
 normalizeAudio(introAudio);
 updateSoundUI();
 
-/* ---------- click sound on taps/clicks (WebAudio, no file) ----------
-   Clearly audible on a phone speaker: a short filtered noise burst plus
-   a soft sine blip, ~90ms with a quick decay. (The old version was a
-   lone sine peaking at gain 0.055 — inaudible on a real phone.)
-   Respects the Sound On/Off toggle: sound off means no clicks either.
-   Runs on its own AudioContext, so it never interrupts the intro voice.
-
-   Android Chrome rules handled here:
-   - The AudioContext is created INSIDE the tap handler, never before a
-     user gesture, and resume() is awaited before the sound is scheduled
-     (a context created/resumed outside a gesture stays 'suspended' and
-     silently swallows everything scheduled on it).
-   - We listen to pointerdown AND touchend AND click, because pointerdown
-     alone does not always count as the activation gesture that unlocks
-     audio on Android; the later events retry the unlock. A time+position
-     dedupe makes one tap play exactly once. */
-var clickCtx=null;
-var clickNoiseBuf=null;
-var lastClickAt=0,lastClickX=-9999,lastClickY=-9999;
+/* ---------- click sound on taps/clicks (real audio element) ----------
+   A tiny real click recording embedded in the code: 110ms, mono WAV
+   (audio/wav, peak -0.4dB, mean -16.5dB) so it is clearly audible on a
+   phone speaker. No external file and no WebAudio oscillator/noise:
+   the WebAudio version stayed silent on a real Android phone, while a
+   plain HTMLAudioElement played inside the tap gesture is the path
+   Android Chrome reliably allows. The data URI carries the correct
+   audio/wav MIME type, so the single-file export cannot break it the
+   way it broke the intro MP3 (application/octet-stream).
+   A small pool of preloaded elements is reused round-robin, so rapid
+   taps never wait for the previous click to finish and never interrupt
+   the intro voice. Sound defaults ON; the Sound On/Off toggle silences
+   clicks and pauses the intro. */
+var CLICK_SRC='data:audio/wav;base64,'+
+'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'+
+'0P5H/8//WQDaAEUBkAG3AbkBmQFdAQsBqQBAANX/bf8O/77+g/5k/mT+hv7J/if/mf8SAIoA8gBDAXYBiAF6AVEBEQHCAGgACgCs/1T/Bv/J/qH+k/6h'+
+'/s7+FP9w/9n/QwCnAPkAMwFSAVQBPAEPAdAAhQA0AOL/kv9J/wv/3v7G/sX+3v4Q/1f/rf8IAGMAswDxABkBKAEgAQIB0wCXAFQADQDH/4T/Sf8a//v+'+
+'7/74/hj/S/+O/9v/KgB0ALIA3wD4APwA7ADMAJ8AaQAuAPL/tv+A/1L/MP8c/xr/Kv9M/37/u//9/z4AeQCnAMYA1ADQAL0AnQB0AEQAEQDg/7D/hf9i'+
+'/0v/Qf9F/1n/ev+o/9z/EgBHAHMAlQCpAK4ApgCSAHQAUAAoAP//1v+x/5D/eP9p/2X/bv+C/6L/yf/0/x8ARwBnAH4AiQCJAH8AawBSADQAEwDz/9T/'+
+'uP+h/5H/iP+J/5P/p//B/+H/AgAjAEAAVgBkAGkAZgBbAEsANgAeAAYA7v/Y/8T/tf+r/6j/q/+1/8X/2v/y/wkAIAAzAEEASABKAEUAPAAvACAADwD/'+
+'/+//4P/U/8v/xv/G/8r/0v/e/+3//P8LABgAIwAqAC0ALAAoACEAGQAPAAUA/f/0/+z/5//j/+L/4//m/+v/8v/5/wAABwAMABAAEgASABEADgALAAcA'+
+'BAAAAP///f/7//v/+//8//3//v///w==';
+var clickPool=[],clickPoolIdx=0;
 window.__clickSoundCount=0;
-function scheduleClick(){
-  var ctx=clickCtx,t=ctx.currentTime;
-  /* master: loud enough for a phone speaker, kept below clipping */
-  var master=ctx.createGain();
-  master.gain.value=0.9;
-  master.connect(ctx.destination);
-  /* 1) filtered noise burst — the "tick" body of the click */
-  if(!clickNoiseBuf){
-    var len=Math.floor(ctx.sampleRate*0.09);
-    clickNoiseBuf=ctx.createBuffer(1,len,ctx.sampleRate);
-    var data=clickNoiseBuf.getChannelData(0);
-    for(var i=0;i<len;i++)data[i]=(Math.random()*2-1)*(1-i/len);
-  }
-  var noise=ctx.createBufferSource();noise.buffer=clickNoiseBuf;
-  var bp=ctx.createBiquadFilter();bp.type='bandpass';
-  bp.frequency.value=2600;bp.Q.value=0.9;
-  var nGain=ctx.createGain();
-  nGain.gain.setValueAtTime(0.0001,t);
-  nGain.gain.exponentialRampToValueAtTime(0.65,t+0.006);
-  nGain.gain.exponentialRampToValueAtTime(0.0001,t+0.07);
-  noise.connect(bp);bp.connect(nGain);nGain.connect(master);
-  noise.start(t);noise.stop(t+0.09);
-  /* 2) sine blip — gives the click its clear, soft tone */
-  var osc=ctx.createOscillator(),oGain=ctx.createGain();
-  osc.type='sine';
-  osc.frequency.setValueAtTime(1500,t);
-  osc.frequency.exponentialRampToValueAtTime(900,t+0.06);
-  oGain.gain.setValueAtTime(0.0001,t);
-  oGain.gain.exponentialRampToValueAtTime(0.4,t+0.008);
-  oGain.gain.exponentialRampToValueAtTime(0.0001,t+0.09);
-  osc.connect(oGain);oGain.connect(master);
-  osc.start(t);osc.stop(t+0.1);
-  window.__clickSoundCount++;
+window.__clickPlayAttempts=0;
+window.__clickLastError='';
+function makeClickAudio(){
+  var a=new Audio();
+  a.preload='auto';
+  a.src=CLICK_SRC;
+  a.volume=1;
+  a.muted=false;
+  a.addEventListener('playing',function(){window.__clickSoundCount++});
+  try{a.load()}catch(e){}
+  return a;
 }
+for(var ci=0;ci<4;ci++)clickPool.push(makeClickAudio());
+window.__clickAudioPool=clickPool;
+/* Play one click. Always called synchronously inside a tap/click
+   gesture handler. If the browser refuses (e.g. pointerdown alone did
+   not count as the activation gesture on Android), the tap is marked
+   failed so the touchend/click that follows the same tap retries. */
+var pendingTap=null;
 function playClick(){
-  var AC=window.AudioContext||window.webkitAudioContext;
-  if(!AC)return;
+  var a=clickPool[clickPoolIdx%clickPool.length];
+  clickPoolIdx++;
+  window.__clickPlayAttempts++;
   try{
-    if(!clickCtx)clickCtx=new AC();
-    if(clickCtx.state==='running'){
-      scheduleClick();
-    }else{
-      /* Suspended/interrupted: resume inside this gesture, then play.
-         If resume is refused, clear the dedupe stamp so the click /
-         touchend that follows this pointerdown can retry. */
-      var p=clickCtx.resume();
-      if(p&&p.then){
-        p.then(function(){
-          if(clickCtx.state==='running')scheduleClick();
-          else lastClickAt=0;
-        }).catch(function(){lastClickAt=0});
-      }else if(clickCtx.state==='running'){
-        scheduleClick();
-      }
+    a.volume=1;
+    a.muted=false;
+    try{a.currentTime=0}catch(e){}
+    var pr=a.play();
+    if(pr&&pr.catch){
+      pr.catch(function(err){
+        window.__clickLastError=String((err&&err.name)||err||'play rejected');
+        if(pendingTap)pendingTap.failed=true;
+      });
     }
-  }catch(e){}
+  }catch(e){
+    window.__clickLastError=String((e&&e.name)||e||'play failed');
+    if(pendingTap)pendingTap.failed=true;
+  }
+  return a;
 }
 /* One click on ANY tap/click anywhere on the page — buttons, cards,
-   empty areas, everywhere. pointerdown + touchend + click all fire for
-   a single tap, so dedupe by time and position: events within 350ms
-   and 64px of the last played click are the same tap. The Sound toggle
-   itself is handled in its own click handler (silent when turning off,
-   one click when turning back on). Nothing here calls preventDefault,
-   so links, buttons and the intro voice are never blocked. */
+   empty areas, everywhere. A single tap fires pointerdown, touchend
+   and click; the pendingTap state machine plays on the first of them
+   and treats the rest as the same tap (retrying only if the first
+   attempt was refused), so one tap is exactly one click while rapid
+   separate taps each click. The Sound toggle is handled in its own
+   click handler (silent when turning off, one click when turning back
+   on). Nothing here calls preventDefault, so links, buttons and the
+   intro voice are never blocked. */
+function tapPos(e){
+  if(e.changedTouches&&e.changedTouches[0]){
+    return {x:e.changedTouches[0].clientX,y:e.changedTouches[0].clientY};
+  }
+  return {x:(typeof e.clientX==='number')?e.clientX:0,
+          y:(typeof e.clientY==='number')?e.clientY:0};
+}
 function globalClickSound(e){
   if(!soundOn)return;
   if(e.target&&e.target.closest&&e.target.closest('#soundToggle'))return;
-  var x=(typeof e.clientX==='number')?e.clientX:0;
-  var y=(typeof e.clientY==='number')?e.clientY:0;
-  if(e.changedTouches&&e.changedTouches[0]){
-    x=e.changedTouches[0].clientX;y=e.changedTouches[0].clientY;
-  }
   var now=(window.performance&&performance.now)?performance.now():Date.now();
-  if(now-lastClickAt<350&&Math.abs(x-lastClickX)<64&&Math.abs(y-lastClickY)<64)return;
-  lastClickAt=now;lastClickX=x;lastClickY=y;
+  var pos=tapPos(e);
+  if(e.type==='pointerdown'){
+    if(e.isPrimary===false)return;
+    /* extra finger landing with the first one is not a second tap */
+    if(pendingTap&&pendingTap.stage==='down'&&now-pendingTap.at<100)return;
+    pendingTap={x:pos.x,y:pos.y,at:now,stage:'down',failed:false};
+    playClick();
+    return;
+  }
+  if(e.type==='touchend'){
+    if(pendingTap){
+      var tap=pendingTap;
+      tap.stage='up';
+      if(tap.failed){tap.failed=false;playClick()}
+      setTimeout(function(){if(pendingTap===tap)pendingTap=null},1200);
+    }else{
+      pendingTap={x:pos.x,y:pos.y,at:now,stage:'up',failed:false};
+      var tap2=pendingTap;
+      playClick();
+      setTimeout(function(){if(pendingTap===tap2)pendingTap=null},1200);
+    }
+    return;
+  }
+  /* click */
+  if(pendingTap){
+    var failed=pendingTap.failed;
+    pendingTap=null;
+    if(failed)playClick();
+    return;
+  }
+  /* click with no pointerdown/touchend before it (keyboard, assistive) */
+  pendingTap={x:pos.x,y:pos.y,at:now,stage:'up',failed:false};
   playClick();
+  pendingTap=null;
 }
 document.addEventListener('pointerdown',globalClickSound,{capture:true,passive:true});
 document.addEventListener('touchend',globalClickSound,{capture:true,passive:true});
 document.addEventListener('click',globalClickSound,true);
+document.addEventListener('pointercancel',function(){
+  if(pendingTap&&pendingTap.stage==='down'){
+    var tap=pendingTap;
+    tap.stage='up';
+    setTimeout(function(){if(pendingTap===tap)pendingTap=null},1200);
+  }
+},{capture:true,passive:true});
 
 /* reveal */
 var io=new IntersectionObserver(function(es){es.forEach(function(en){if(en.isIntersecting){en.target.classList.add('in');io.unobserve(en.target)}})},{threshold:.08});
